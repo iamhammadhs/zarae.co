@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LayoutDashboard, Receipt, Users, ShoppingBag, LogOut } from "lucide-react";
+import { LayoutDashboard, Receipt, Users, ShoppingBag, Settings, LogOut } from "lucide-react";
 import { api, isUnauthorized } from "@/lib/api";
 import type { Me } from "@/lib/types";
 
@@ -12,6 +12,7 @@ const NAV = [
   { href: "/expenses", label: "Expenses", icon: Receipt },
   { href: "/partners", label: "Partners", icon: Users },
   { href: "/sales", label: "Sales", icon: ShoppingBag },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {

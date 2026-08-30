@@ -21,3 +21,11 @@ class Expense(BaseModel):
         String(16), ForeignKey("partners.id"), nullable=True
     )
     paid_by_partner: Mapped["Partner"] = relationship(foreign_keys=[paid_by_partner_id])
+
+    # `created_by` (the raw user id column) is inherited from BaseModel; this
+    # relationship resolves it to the actual User for display purposes.
+    creator: Mapped["User"] = relationship(foreign_keys="Expense.created_by")
+
+    @property
+    def created_by_name(self) -> str | None:
+        return self.creator.full_name if self.creator else None

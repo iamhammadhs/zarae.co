@@ -1,11 +1,13 @@
 import hashlib
 import hmac
 import re
-from datetime import datetime
+import time
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlencode
 
 import httpx
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -13,11 +15,24 @@ from app.models.shopify_credential import ShopifyCredential
 from app.models.shopify_order import ShopifyOrder
 
 MAX_PAGES = 20  # ~5000 orders per sync call — plenty for a periodic sync, avoids runaway loops
+SYNC_WINDOW_DAYS = 30
+PAID_STATUS = "paid"
 
 # Anchored, lowercase-only — this gets embedded in outbound URLs (including the
 # token-exchange POST that carries the client secret), so a loose pattern here
 # is an SSRF/secret-leak risk, not just a cosmetic validation.
 SHOP_DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.myshopify\.com$")
+
+# CSRF state for the OAuth install flow. NOT cookie-based on purpose: /install
+# and /callback can land on different hostnames (e.g. /install goes out via the
+# frontend's own domain while /callback is Shopify redirecting the browser to
+# BACKEND_PUBLIC_URL, which may be an ngrok tunnel or a different prod domain)
+# — a cookie set on one host simply never reaches a request to the other. A
+# server-side one-time token sidesteps that entirely. Single-process only
+# (fine for this app's single-uvicorn-worker deployment); lost on restart,
+# which just means the user retries the install.
+_PENDING_OAUTH_STATES: dict[str, tuple[str | None, float]] = {}
+_OAUTH_STATE_TTL_SECONDS = 600
 
 
 class ShopifyNotConfigured(Exception):
@@ -26,6 +41,27 @@ class ShopifyNotConfigured(Exception):
 
 class InvalidShopDomain(Exception):
     pass
+
+
+def register_oauth_state(state: str, user_id: str | None) -> None:
+    _prune_expired_oauth_states()
+    _PENDING_OAUTH_STATES[state] = (user_id, time.time() + _OAUTH_STATE_TTL_SECONDS)
+
+
+def consume_oauth_state(state: str) -> tuple[bool, str | None]:
+    """One-time use: pops the state. Returns (was_valid, user_id_that_initiated_it)."""
+    _prune_expired_oauth_states()
+    entry = _PENDING_OAUTH_STATES.pop(state, None)
+    if entry is None:
+        return False, None
+    user_id, _ = entry
+    return True, user_id
+
+
+def _prune_expired_oauth_states() -> None:
+    now = time.time()
+    for s in [s for s, (_, expiry) in _PENDING_OAUTH_STATES.items() if expiry < now]:
+        _PENDING_OAUTH_STATES.pop(s, None)
 
 
 def get_active_credential(db: Session) -> ShopifyCredential | None:
@@ -114,9 +150,14 @@ def save_credential(db: Session, shop: str, access_token: str, scope: str, creat
 async def sync_orders(db: Session) -> int:
     shop, token = _resolve_shop_and_token(db)
 
+    # updated_at_min (not created_at_min) on purpose: this needs to re-patch an
+    # order that was created a while ago but whose financial_status just flipped
+    # to paid, not only brand-new orders. A rolling 30-day window keeps this a
+    # cheap incremental sync rather than re-pulling the store's full history.
+    since = datetime.now(timezone.utc) - timedelta(days=SYNC_WINDOW_DAYS)
     base_url = f"https://{shop}/admin/api/{settings.SHOPIFY_API_VERSION}/orders.json"
     headers = {"X-Shopify-Access-Token": token}
-    params = {"status": "any", "limit": 250}
+    params = {"status": "any", "limit": 250, "updated_at_min": since.isoformat()}
 
     synced = 0
     url: str | None = base_url
@@ -160,6 +201,10 @@ def _upsert_order(db: Session, o: dict) -> None:
     if existing:
         for k, v in fields.items():
             setattr(existing, k, v)
+        # Revives a locally soft-deleted order (see sales.py's DELETE
+        # endpoint) if Shopify still has it within the sync window — the
+        # deletion only ever removed our local copy, never the real order.
+        existing.is_deleted = False
     else:
         db.add(ShopifyOrder(shopify_order_id=shopify_id, **fields))
 
@@ -171,3 +216,17 @@ def _next_page_url(link_header: str | None) -> str | None:
         if 'rel="next"' in part:
             return part.split(";")[0].strip().strip("<>")
     return None
+
+
+def compute_paid_revenue(db: Session) -> Decimal:
+    """Revenue = orders whose *current* financial_status is paid. Computed live
+    off the synced status rather than recorded once at sync time, so a refund
+    (status moves off "paid" on the next sync) drops back out automatically —
+    same "recompute on read" approach as the partner ledger's compute_balance.
+    """
+    total = (
+        db.query(func.coalesce(func.sum(ShopifyOrder.total_amount), 0))
+        .filter(ShopifyOrder.is_deleted.is_(False), ShopifyOrder.financial_status == PAID_STATUS)
+        .scalar()
+    )
+    return total or Decimal("0.00")

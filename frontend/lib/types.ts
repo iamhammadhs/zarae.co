@@ -42,6 +42,7 @@ export interface Expense {
   notes: string | null;
   paid_by_partner_id: string | null;
   created_by: string | null;
+  created_by_name: string | null;
   created_at: string;
 }
 
@@ -54,6 +55,21 @@ export interface ShopifyOrder {
   financial_status: string | null;
   customer_name: string | null;
   ordered_at: string;
+}
+
+export interface ShopifyStatus {
+  connected: boolean;
+  shop_domain: string | null;
+  oauth_configured: boolean;
+}
+
+export interface TaskSetting {
+  id: string;
+  task_key: string;
+  display_name: string;
+  enabled: boolean;
+  interval_seconds: number;
+  last_run_at: string | null;
 }
 
 export interface CategoryTotal {

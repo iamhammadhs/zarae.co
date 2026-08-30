@@ -13,15 +13,15 @@ from app.services.shopify_service import (
     InvalidShopDomain,
     ShopifyNotConfigured,
     build_install_url,
+    consume_oauth_state,
     exchange_code_for_token,
     get_active_credential,
+    register_oauth_state,
     save_credential,
     verify_hmac,
 )
 
 router = APIRouter()
-
-STATE_COOKIE = "shopify_oauth_state"
 
 
 @router.get("/status", response_model=ShopifyStatus)
@@ -49,37 +49,31 @@ def install(
     except (ShopifyNotConfigured, InvalidShopDomain) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    redirect = RedirectResponse(install_url)
-    redirect.set_cookie(
-        key=STATE_COOKIE,
-        value=state,
-        httponly=True,
-        secure=settings.COOKIE_SECURE,
-        samesite="lax",
-        max_age=600,
-        path="/api/v1/shopify",
-    )
-    return redirect
+    register_oauth_state(state, current_user.id)
+    return RedirectResponse(install_url)
 
 
 @router.get("/callback")
-async def callback(
-    request: Request,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+async def callback(request: Request, db: Session = Depends(get_db)):
+    # No get_current_user here on purpose: Shopify's redirect can land on a
+    # different host than the one the user is logged in on (e.g. an ngrok
+    # tunnel used for BACKEND_PUBLIC_URL), so our session cookie won't be
+    # present. HMAC + the one-time state token (tied back to the user who
+    # started the install, via consume_oauth_state) are what authenticate
+    # this request instead — the standard way OAuth callbacks are secured.
     params = dict(request.query_params)
     shop = params.get("shop")
     code = params.get("code")
     state = params.get("state")
-    cookie_state = request.cookies.get(STATE_COOKIE)
 
     if not shop or not code or not state:
         raise HTTPException(status_code=400, detail="Missing shop/code/state in Shopify callback")
-    if not cookie_state or not secrets.compare_digest(state, cookie_state):
-        raise HTTPException(status_code=400, detail="Invalid OAuth state — install session expired or mismatched")
     if not verify_hmac(params):
         raise HTTPException(status_code=400, detail="Invalid HMAC signature on Shopify callback")
+
+    state_valid, user_id = consume_oauth_state(state)
+    if not state_valid:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state — install session expired")
 
     try:
         token_data = await exchange_code_for_token(shop, code)
@@ -91,10 +85,8 @@ async def callback(
         shop=shop,
         access_token=token_data["access_token"],
         scope=token_data.get("scope", ""),
-        created_by=current_user.id,
+        created_by=user_id,
     )
     db.commit()
 
-    redirect = RedirectResponse(f"{settings.FRONTEND_URL}/sales")
-    redirect.delete_cookie(key=STATE_COOKIE, path="/api/v1/shopify")
-    return redirect
+    return RedirectResponse(f"{settings.FRONTEND_URL}/sales")

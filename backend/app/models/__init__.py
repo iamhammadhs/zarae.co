@@ -3,6 +3,7 @@ from app.models.ledger import LedgerEntry, LedgerEntryType
 from app.models.partner import Partner
 from app.models.shopify_credential import ShopifyCredential
 from app.models.shopify_order import ShopifyOrder
+from app.models.task_setting import TaskSetting
 from app.models.user import User
 
 __all__ = [
@@ -12,5 +13,6 @@ __all__ = [
     "Partner",
     "ShopifyCredential",
     "ShopifyOrder",
+    "TaskSetting",
     "User",
 ]

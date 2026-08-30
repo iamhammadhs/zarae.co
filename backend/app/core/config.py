@@ -37,5 +37,7 @@ class Settings(BaseSettings):
     SEED_SUBHAN_PASSWORD: str | None = None
     SEED_MOEEZ_PASSWORD: str | None = None
 
+    REDIS_URL: str = "redis://redis:6379/0"  # Celery broker for the hourly Shopify sync task
+
 
 settings = Settings()

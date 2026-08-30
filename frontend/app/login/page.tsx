@@ -81,8 +81,8 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-md px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
-            style={{ background: "var(--series-1)" }}
+            className="w-full rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
+            style={{ background: "var(--text-primary)", color: "var(--page)" }}
           >
             {loading ? "Signing in…" : "Sign in"}
           </button>

@@ -15,10 +15,20 @@ services:
       retries: 5
       start_period: 5s
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
   backend:
     build: ./backend
     env_file: .env
-    environment:
+    environment: &backend-env
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     restart: unless-stopped
     ports:
@@ -32,6 +42,39 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Runs the hourly Shopify sync (app/tasks/shopify_sync.py, scheduled by
+  # celery-beat below). Same image as backend, just a different command.
+  celery-worker:
+    build: ./backend
+    env_file: .env
+    environment: *backend-env
+    command: celery -A app.core.celery_app worker --loglevel=info
+    restart: unless-stopped
+    # Backend's Dockerfile bakes in an HTTP healthcheck (curl :8000) that
+    # doesn't apply here — nothing listens on that port in a celery process,
+    # so without this override compose reports these as permanently unhealthy.
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery-beat:
+    build: ./backend
+    env_file: .env
+    environment: *backend-env
+    command: celery -A app.core.celery_app beat --loglevel=info
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   frontend:
     build: ./frontend

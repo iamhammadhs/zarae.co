@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Pencil, Trash2 } from "lucide-react";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import { api, errorMessage } from "@/lib/api";
 import { formatMoney, formatDate } from "@/lib/format";
 import type { Expense, Partner } from "@/lib/types";
@@ -11,7 +13,9 @@ export default function ExpensesPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [partners, setPartners] = useState<Partner[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
 
   async function load() {
     try {
@@ -27,23 +31,28 @@ export default function ExpensesPage() {
   }
 
   useEffect(() => {
-    (async () => {
-      try {
-        const [expRes, partnersRes] = await Promise.all([
-          api.get<Expense[]>("/expenses"),
-          api.get<Partner[]>("/partners"),
-        ]);
-        setExpenses(expRes.data);
-        setPartners(partnersRes.data);
-      } catch (err) {
-        setError(errorMessage(err, "Failed to load expenses"));
-      }
-    })();
+    load();
   }, []);
 
-  async function handleDelete(id: string) {
-    if (!confirm("Delete this expense? This also reverses any ledger settlement.")) return;
-    await api.delete(`/expenses/${id}`);
+  function openCreateForm() {
+    setEditingExpense(null);
+    setFormOpen(true);
+  }
+
+  function openEditForm(expense: Expense) {
+    setEditingExpense(expense);
+    setFormOpen(true);
+  }
+
+  function closeForm() {
+    setFormOpen(false);
+    setEditingExpense(null);
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    await api.delete(`/expenses/${deleteTarget.id}`);
+    setDeleteTarget(null);
     load();
   }
 
@@ -63,70 +72,118 @@ export default function ExpensesPage() {
           </p>
         </div>
         <button
-          onClick={() => setShowForm((s) => !s)}
-          className="rounded-md px-3 py-2 text-sm font-medium text-white"
-          style={{ background: "var(--series-1)" }}
+          onClick={formOpen ? closeForm : openCreateForm}
+          className="rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity"
+          style={{ background: "var(--text-primary)", color: "var(--page)" }}
         >
-          {showForm ? "Cancel" : "Add expense"}
+          {formOpen ? "Cancel" : "Add expense"}
         </button>
       </div>
 
       {error && <p className="text-sm" style={{ color: "var(--series-8)" }}>{error}</p>}
 
-      {showForm && (
+      {formOpen && (
         <ExpenseForm
           partners={partners}
-          onCreated={() => {
-            setShowForm(false);
+          expense={editingExpense}
+          onSaved={() => {
+            closeForm();
             load();
           }}
         />
       )}
 
       <div
-        className="rounded-lg border"
+        className="overflow-x-auto rounded-lg border"
         style={{ borderColor: "var(--border)", background: "var(--surface-1)" }}
       >
-        {expenses.length === 0 && <p className="p-4 text-sm text-text-muted">No expenses yet.</p>}
-        {expenses.map((e) => (
-          <div
-            key={e.id}
-            className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0 text-sm"
-            style={{ borderColor: "var(--border)" }}
-          >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-text-primary">{e.description}</p>
-              <p className="text-xs text-text-muted">
-                {e.category} · {formatDate(e.expense_date)} · paid by {partnerName(e.paid_by_partner_id)}
-              </p>
-            </div>
-            <span className="tabular shrink-0 text-text-primary">{formatMoney(e.amount)}</span>
-            <button
-              onClick={() => handleDelete(e.id)}
-              className="shrink-0 text-xs text-text-muted hover:text-text-primary"
-            >
-              Delete
-            </button>
-          </div>
-        ))}
+        {expenses.length === 0 ? (
+          <p className="p-4 text-sm text-text-muted">No expenses yet.</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b" style={{ borderColor: "var(--border)", background: "var(--page)" }}>
+                <th className="px-4 py-2.5 text-left font-medium text-text-muted">Description</th>
+                <th className="px-4 py-2.5 text-left font-medium text-text-muted">Category</th>
+                <th className="px-4 py-2.5 text-left font-medium text-text-muted">Date</th>
+                <th className="px-4 py-2.5 text-left font-medium text-text-muted">Paid by</th>
+                <th className="px-4 py-2.5 text-left font-medium text-text-muted">Created by</th>
+                <th className="px-4 py-2.5 text-right font-medium text-text-muted">Amount</th>
+                <th className="px-4 py-2.5" />
+              </tr>
+            </thead>
+            <tbody>
+              {expenses.map((e) => (
+                <tr
+                  key={e.id}
+                  className="border-b last:border-b-0 hover:bg-[var(--page)]"
+                  style={{ borderColor: "var(--border)" }}
+                >
+                  <td className="max-w-xs truncate px-4 py-3 text-text-primary">{e.description}</td>
+                  <td className="px-4 py-3 text-text-secondary">{e.category}</td>
+                  <td className="px-4 py-3 text-text-secondary">{formatDate(e.expense_date)}</td>
+                  <td className="px-4 py-3 text-text-secondary">{partnerName(e.paid_by_partner_id)}</td>
+                  <td className="px-4 py-3 text-text-secondary">{e.created_by_name ?? "—"}</td>
+                  <td className="tabular px-4 py-3 text-right text-text-primary">{formatMoney(e.amount)}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center justify-end gap-3">
+                      <button
+                        onClick={() => openEditForm(e)}
+                        aria-label="Edit expense"
+                        className="text-text-muted hover:text-text-primary"
+                      >
+                        <Pencil size={15} strokeWidth={2} />
+                      </button>
+                      <button
+                        onClick={() => setDeleteTarget(e)}
+                        aria-label="Delete expense"
+                        className="text-text-muted hover:text-text-primary"
+                      >
+                        <Trash2 size={15} strokeWidth={2} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Delete this expense?"
+        description={
+          deleteTarget
+            ? `"${deleteTarget.description}" — this also reverses any ledger settlement.`
+            : undefined
+        }
+        confirmLabel="Delete"
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }
 
 function ExpenseForm({
   partners,
-  onCreated,
+  expense,
+  onSaved,
 }: {
   partners: Partner[];
-  onCreated: () => void;
+  expense: Expense | null;
+  onSaved: () => void;
 }) {
-  const [description, setDescription] = useState("");
-  const [amount, setAmount] = useState("");
-  const [category, setCategory] = useState(CATEGORIES[0]);
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [paidBy, setPaidBy] = useState("company");
-  const [notes, setNotes] = useState("");
+  const isEditing = !!expense;
+  const [description, setDescription] = useState(expense?.description ?? "");
+  const [amount, setAmount] = useState(expense?.amount ?? "");
+  const [category, setCategory] = useState(expense?.category ?? CATEGORIES[0]);
+  const [expenseDate, setExpenseDate] = useState(
+    expense ? expense.expense_date.slice(0, 10) : new Date().toISOString().slice(0, 10)
+  );
+  const [paidBy, setPaidBy] = useState(expense?.paid_by_partner_id ?? "company");
+  const [notes, setNotes] = useState(expense?.notes ?? "");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -135,17 +192,22 @@ function ExpenseForm({
     setError(null);
     setSubmitting(true);
     try {
-      await api.post("/expenses", {
+      const body = {
         description,
         amount: Number(amount),
         category,
         expense_date: new Date(expenseDate).toISOString(),
         notes: notes || null,
         paid_by_partner_id: paidBy === "company" ? null : paidBy,
-      });
-      onCreated();
+      };
+      if (isEditing) {
+        await api.patch(`/expenses/${expense.id}`, body);
+      } else {
+        await api.post("/expenses", body);
+      }
+      onSaved();
     } catch (err) {
-      setError(errorMessage(err, "Failed to create expense"));
+      setError(errorMessage(err, `Failed to ${isEditing ? "update" : "create"} expense`));
     } finally {
       setSubmitting(false);
     }
@@ -253,10 +315,10 @@ function ExpenseForm({
       <button
         type="submit"
         disabled={submitting}
-        className="mt-4 rounded-md px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
-        style={{ background: "var(--series-1)" }}
+        className="mt-4 rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
+        style={{ background: "var(--text-primary)", color: "var(--page)" }}
       >
-        {submitting ? "Saving…" : "Save expense"}
+        {submitting ? "Saving…" : isEditing ? "Update expense" : "Save expense"}
       </button>
     </form>
   );

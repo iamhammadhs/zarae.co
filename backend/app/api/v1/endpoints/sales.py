@@ -26,6 +26,25 @@ def list_sales(
     )
 
 
+@router.delete("/{order_id}", status_code=204)
+def delete_order(
+    order_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Soft-deletes the local copy only — not the order in Shopify. The next
+    sync's updated_at_min window will find it again and revive this row (see
+    _upsert_order's is_deleted reset in shopify_service.py) as long as it's
+    still within the rolling 30-day sync window.
+    """
+    order = db.query(ShopifyOrder).filter(ShopifyOrder.id == order_id, ShopifyOrder.is_deleted.is_(False)).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    order.is_deleted = True
+    db.commit()
+
+
 @router.post("/sync", response_model=SyncResult)
 async def trigger_sync(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     try:

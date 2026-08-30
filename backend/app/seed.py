@@ -11,8 +11,18 @@ from app.core.config import settings
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models.partner import Partner
+from app.models.task_setting import TaskSetting
 from app.models.user import User
 from app.services.ledger_service import record_investment
+
+# task_key must match the TASK_RUNNERS registry key in app/tasks/scheduler.py
+TASK_SETTINGS = [
+    {
+        "task_key": "shopify_order_sync",
+        "display_name": "Shopify order sync",
+        "interval_seconds": 3600,
+    },
+]
 
 PARTNERS = [
     {
@@ -76,6 +86,18 @@ def run() -> None:
 
             if is_new_partner:
                 record_investment(db, partner, created_by=user.id)
+
+        for t in TASK_SETTINGS:
+            existing = db.query(TaskSetting).filter(TaskSetting.task_key == t["task_key"]).first()
+            if existing is None:
+                db.add(
+                    TaskSetting(
+                        task_key=t["task_key"],
+                        display_name=t["display_name"],
+                        interval_seconds=t["interval_seconds"],
+                        enabled=True,
+                    )
+                )
 
         db.commit()
 

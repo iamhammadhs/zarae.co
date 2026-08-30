@@ -16,6 +16,7 @@ from app.schemas.expense import ExpenseOut
 from app.schemas.partner import PartnerOut
 from app.schemas.shopify_order import ShopifyOrderOut
 from app.services.ledger_service import compute_balance
+from app.services.shopify_service import compute_paid_revenue
 
 router = APIRouter()
 
@@ -41,11 +42,7 @@ def summary(db: Session = Depends(get_db), current_user: User = Depends(get_curr
         .scalar()
     ) or Decimal("0.00")
 
-    total_sales_revenue = (
-        db.query(func.coalesce(func.sum(ShopifyOrder.total_amount), 0))
-        .filter(ShopifyOrder.is_deleted.is_(False))
-        .scalar()
-    ) or Decimal("0.00")
+    total_sales_revenue = compute_paid_revenue(db)
 
     category_rows = (
         db.query(Expense.category, func.sum(Expense.amount))
