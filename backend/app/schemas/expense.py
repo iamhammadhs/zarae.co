@@ -32,6 +32,7 @@ class ExpenseOut(BaseModel):
     paid_by_partner_id: str | None
     created_by: str | None
     created_by_name: str | None
+    has_receipt: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}

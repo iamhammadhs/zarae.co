@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
@@ -11,6 +12,16 @@ from app.schemas.expense import ExpenseCreate, ExpenseOut, ExpenseUpdate
 from app.services.ledger_service import record_expense_settlement, reverse_expense_settlement
 
 router = APIRouter()
+
+ALLOWED_RECEIPT_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+MAX_RECEIPT_BYTES = 5 * 1024 * 1024  # 5MB
+
+
+def _get_expense_or_404(db: Session, expense_id: str) -> Expense:
+    expense = db.query(Expense).filter(Expense.id == expense_id, Expense.is_deleted.is_(False)).first()
+    if not expense:
+        raise HTTPException(status_code=404, detail="Expense not found")
+    return expense
 
 
 @router.get("", response_model=list[ExpenseOut])
@@ -60,9 +71,7 @@ def update_expense(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    expense = db.query(Expense).filter(Expense.id == expense_id, Expense.is_deleted.is_(False)).first()
-    if not expense:
-        raise HTTPException(status_code=404, detail="Expense not found")
+    expense = _get_expense_or_404(db, expense_id)
 
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(expense, field, value)
@@ -85,10 +94,57 @@ def delete_expense(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    expense = db.query(Expense).filter(Expense.id == expense_id, Expense.is_deleted.is_(False)).first()
-    if not expense:
-        raise HTTPException(status_code=404, detail="Expense not found")
+    expense = _get_expense_or_404(db, expense_id)
 
     expense.is_deleted = True
     reverse_expense_settlement(db, expense.id)
+    db.commit()
+
+
+@router.post("/{expense_id}/receipt", response_model=ExpenseOut)
+async def upload_receipt(
+    expense_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Single-slot by design — uploading again just overwrites whatever was there."""
+    expense = _get_expense_or_404(db, expense_id)
+
+    if file.content_type not in ALLOWED_RECEIPT_TYPES:
+        raise HTTPException(status_code=400, detail="Only JPEG, PNG, WEBP, or GIF images are allowed")
+
+    content = await file.read()
+    if len(content) > MAX_RECEIPT_BYTES:
+        raise HTTPException(status_code=400, detail="Receipt image must be under 5MB")
+
+    expense.receipt_image = content
+    expense.receipt_content_type = file.content_type
+    db.commit()
+    db.refresh(expense)
+    return expense
+
+
+@router.get("/{expense_id}/receipt")
+def get_receipt(
+    expense_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    expense = _get_expense_or_404(db, expense_id)
+    if not expense.receipt_image:
+        raise HTTPException(status_code=404, detail="No receipt for this expense")
+
+    return Response(content=expense.receipt_image, media_type=expense.receipt_content_type)
+
+
+@router.delete("/{expense_id}/receipt", status_code=204)
+def delete_receipt(
+    expense_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    expense = _get_expense_or_404(db, expense_id)
+    expense.receipt_image = None
+    expense.receipt_content_type = None
     db.commit()

@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import BaseModel
@@ -16,6 +16,12 @@ class Expense(BaseModel):
     expense_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     notes: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
+    # One receipt image per expense, stored as raw bytes (not base64 — no
+    # encoding overhead, and Postgres TOASTs/compresses bytea automatically).
+    # Uploading again just overwrites these two columns; there's no gallery.
+    receipt_image: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    receipt_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
     # null == paid by the company (pooled funds), otherwise the partner who fronted it personally
     paid_by_partner_id: Mapped[str | None] = mapped_column(
         String(16), ForeignKey("partners.id"), nullable=True
@@ -29,3 +35,7 @@ class Expense(BaseModel):
     @property
     def created_by_name(self) -> str | None:
         return self.creator.full_name if self.creator else None
+
+    @property
+    def has_receipt(self) -> bool:
+        return self.receipt_image is not None

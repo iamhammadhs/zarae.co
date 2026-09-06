@@ -1,5 +1,11 @@
-.env
+.env*
+!.env*.example
 *.db
+
+# SSH keys — never belong in the repo, only ever needed on the deploy host
+id_*
+id_*.pub
+*.pem
 
 backend/.venv/
 backend/__pycache__/

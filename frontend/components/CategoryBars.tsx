@@ -1,17 +1,6 @@
 import { formatMoney } from "@/lib/format";
 import type { CategoryTotal } from "@/lib/types";
 
-const SERIES_COLORS = [
-  "var(--series-1)",
-  "var(--series-2)",
-  "var(--series-3)",
-  "var(--series-4)",
-  "var(--series-5)",
-  "var(--series-6)",
-  "var(--series-7)",
-  "var(--series-8)",
-];
-
 export default function CategoryBars({
   data,
   currency,
@@ -29,6 +18,12 @@ export default function CategoryBars({
     <div className="flex flex-col gap-2.5">
       {data.map((d, i) => {
         const pct = max > 0 ? (Number(d.total) / max) * 100 : 0;
+        // Ranked black/white gradient, largest category first: full
+        // --text-primary (white in dark mode, near-black in light) fading to
+        // --baseline (a muted grey, also theme-aware) for the smallest.
+        // color-mix() blends the two CSS vars natively, so this flips
+        // correctly with the theme without any JS color math.
+        const primaryPct = data.length > 1 ? 100 - (i / (data.length - 1)) * 100 : 100;
         return (
           <div key={d.category} className="flex items-center gap-3">
             <span className="w-28 shrink-0 truncate text-sm text-text-secondary" title={d.category}>
@@ -39,7 +34,7 @@ export default function CategoryBars({
                 className="h-4"
                 style={{
                   width: `${pct}%`,
-                  background: SERIES_COLORS[i % SERIES_COLORS.length],
+                  background: `color-mix(in oklch, var(--text-primary) ${primaryPct}%, var(--baseline))`,
                   borderRadius: 4,
                 }}
               />

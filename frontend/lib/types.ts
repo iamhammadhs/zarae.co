@@ -43,6 +43,7 @@ export interface Expense {
   paid_by_partner_id: string | null;
   created_by: string | null;
   created_by_name: string | null;
+  has_receipt: boolean;
   created_at: string;
 }
 

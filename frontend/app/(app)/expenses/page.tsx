@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Pencil, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Paperclip, Pencil, Trash2 } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import Modal from "@/components/Modal";
 import { api, errorMessage } from "@/lib/api";
 import { formatMoney, formatDate } from "@/lib/format";
 import type { Expense, Partner } from "@/lib/types";
@@ -72,26 +73,15 @@ export default function ExpensesPage() {
           </p>
         </div>
         <button
-          onClick={formOpen ? closeForm : openCreateForm}
+          onClick={openCreateForm}
           className="rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity"
           style={{ background: "var(--text-primary)", color: "var(--page)" }}
         >
-          {formOpen ? "Cancel" : "Add expense"}
+          Add expense
         </button>
       </div>
 
       {error && <p className="text-sm" style={{ color: "var(--series-8)" }}>{error}</p>}
-
-      {formOpen && (
-        <ExpenseForm
-          partners={partners}
-          expense={editingExpense}
-          onSaved={() => {
-            closeForm();
-            load();
-          }}
-        />
-      )}
 
       <div
         className="overflow-x-auto rounded-lg border"
@@ -127,6 +117,17 @@ export default function ExpensesPage() {
                   <td className="tabular px-4 py-3 text-right text-text-primary">{formatMoney(e.amount)}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-3">
+                      {e.has_receipt && (
+                        <a
+                          href={`/api/v1/expenses/${e.id}/receipt`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label="View receipt"
+                          className="text-text-muted hover:text-text-primary"
+                        >
+                          <Paperclip size={15} strokeWidth={2} />
+                        </a>
+                      )}
                       <button
                         onClick={() => openEditForm(e)}
                         aria-label="Edit expense"
@@ -150,6 +151,18 @@ export default function ExpensesPage() {
         )}
       </div>
 
+      <Modal open={formOpen} onClose={closeForm} maxWidthClassName="max-w-lg">
+        <ExpenseForm
+          partners={partners}
+          expense={editingExpense}
+          onSaved={() => {
+            closeForm();
+            load();
+          }}
+          onCancel={closeForm}
+        />
+      </Modal>
+
       <ConfirmDialog
         open={!!deleteTarget}
         title="Delete this expense?"
@@ -170,10 +183,12 @@ function ExpenseForm({
   partners,
   expense,
   onSaved,
+  onCancel,
 }: {
   partners: Partner[];
   expense: Expense | null;
   onSaved: () => void;
+  onCancel: () => void;
 }) {
   const isEditing = !!expense;
   const [description, setDescription] = useState(expense?.description ?? "");
@@ -184,8 +199,27 @@ function ExpenseForm({
   );
   const [paidBy, setPaidBy] = useState(expense?.paid_by_partner_id ?? "company");
   const [notes, setNotes] = useState(expense?.notes ?? "");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [removeReceipt, setRemoveReceipt] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Instant local preview for a newly-picked file, falling back to the
+  // existing server-side receipt (if any and not marked for removal).
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!receiptFile) {
+      setObjectUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(receiptFile);
+    setObjectUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [receiptFile]);
+
+  const previewSrc =
+    objectUrl ?? (isEditing && expense.has_receipt && !removeReceipt ? `/api/v1/expenses/${expense.id}/receipt` : null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -200,11 +234,21 @@ function ExpenseForm({
         notes: notes || null,
         paid_by_partner_id: paidBy === "company" ? null : paidBy,
       };
-      if (isEditing) {
-        await api.patch(`/expenses/${expense.id}`, body);
-      } else {
-        await api.post("/expenses", body);
+
+      const expenseId = isEditing
+        ? (await api.patch<Expense>(`/expenses/${expense.id}`, body)).data.id
+        : (await api.post<Expense>("/expenses", body)).data.id;
+
+      // Single-slot receipt: a new file replaces whatever was there, "Remove"
+      // only applies when no new file was picked to replace it with.
+      if (receiptFile) {
+        const formData = new FormData();
+        formData.append("file", receiptFile);
+        await api.post(`/expenses/${expenseId}/receipt`, formData);
+      } else if (removeReceipt) {
+        await api.delete(`/expenses/${expenseId}/receipt`);
       }
+
       onSaved();
     } catch (err) {
       setError(errorMessage(err, `Failed to ${isEditing ? "update" : "create"} expense`));
@@ -219,11 +263,9 @@ function ExpenseForm({
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="rounded-lg border p-4"
-      style={{ borderColor: "var(--border)", background: "var(--surface-1)" }}
-    >
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <h2 className="text-sm font-semibold text-text-primary">{isEditing ? "Edit expense" : "Add expense"}</h2>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <label className="mb-1 block text-xs text-text-secondary">Description</label>
@@ -252,18 +294,25 @@ function ExpenseForm({
 
         <div>
           <label className="mb-1 block text-xs text-text-secondary">Category</label>
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="w-full rounded-md border px-3 py-2 text-sm text-text-primary outline-none"
-            style={inputStyle}
-          >
-            {CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          <div className="relative">
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="w-full appearance-none rounded-md border py-2 pl-3 pr-9 text-sm text-text-primary outline-none"
+              style={inputStyle}
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={15}
+              strokeWidth={2}
+              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-text-muted"
+            />
+          </div>
         </div>
 
         <div>
@@ -280,19 +329,26 @@ function ExpenseForm({
 
         <div>
           <label className="mb-1 block text-xs text-text-secondary">Paid by</label>
-          <select
-            value={paidBy}
-            onChange={(e) => setPaidBy(e.target.value)}
-            className="w-full rounded-md border px-3 py-2 text-sm text-text-primary outline-none"
-            style={inputStyle}
-          >
-            <option value="company">Company (pooled funds)</option>
-            {partners.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} (personally — settles their balance)
-              </option>
-            ))}
-          </select>
+          <div className="relative">
+            <select
+              value={paidBy}
+              onChange={(e) => setPaidBy(e.target.value)}
+              className="w-full appearance-none rounded-md border py-2 pl-3 pr-9 text-sm text-text-primary outline-none"
+              style={inputStyle}
+            >
+              <option value="company">Company (pooled funds)</option>
+              {partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (personally — settles their balance)
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={15}
+              strokeWidth={2}
+              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-text-muted"
+            />
+          </div>
         </div>
 
         <div className="sm:col-span-2">
@@ -304,22 +360,83 @@ function ExpenseForm({
             style={inputStyle}
           />
         </div>
+
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-xs text-text-secondary">Receipt (optional, one image)</label>
+          <div className="flex items-center gap-3">
+            <div
+              className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md border text-center text-[11px] text-text-muted"
+              style={{ borderColor: "var(--border)", background: "var(--page)" }}
+            >
+              {previewSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={previewSrc} alt="Receipt preview" className="h-full w-full object-cover" />
+              ) : (
+                "No file chosen"
+              )}
+            </div>
+
+            <div className="flex flex-col items-start gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-md px-3 py-1.5 text-xs font-medium hover:opacity-90 transition-opacity"
+                style={{ background: "var(--text-primary)", color: "var(--page)" }}
+              >
+                Choose file
+              </button>
+              {previewSrc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReceiptFile(null);
+                    setRemoveReceipt(true);
+                  }}
+                  className="text-xs text-text-muted hover:text-text-primary"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              onChange={(e) => {
+                setReceiptFile(e.target.files?.[0] ?? null);
+                setRemoveReceipt(false);
+              }}
+              className="hidden"
+            />
+          </div>
+        </div>
       </div>
 
       {error && (
-        <p className="mt-3 text-sm" style={{ color: "var(--series-8)" }}>
+        <p className="text-sm" style={{ color: "var(--series-8)" }}>
           {error}
         </p>
       )}
 
-      <button
-        type="submit"
-        disabled={submitting}
-        className="mt-4 rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
-        style={{ background: "var(--text-primary)", color: "var(--page)" }}
-      >
-        {submitting ? "Saving…" : isEditing ? "Update expense" : "Save expense"}
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={submitting}
+          className="rounded-md px-3 py-2 text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
+          style={{ background: "var(--text-primary)", color: "var(--page)" }}
+        >
+          {submitting ? "Saving…" : isEditing ? "Update expense" : "Save expense"}
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-md border px-3 py-2 text-sm text-text-secondary hover:text-text-primary"
+          style={{ borderColor: "var(--border)" }}
+        >
+          Cancel
+        </button>
+      </div>
     </form>
   );
 }
